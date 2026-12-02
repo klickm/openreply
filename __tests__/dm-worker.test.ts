@@ -146,6 +146,7 @@ const usagePeriodStart = new Date("2026-05-01T00:00:00.000Z");
 
 const mockAutomation = {
   id: "auto_789",
+  createdAt: new Date("2026-01-01T00:00:00Z"),
   workspaceId: "workspace_123",
   instagramAccountId: "ig_account_row_1",
   postId: "media_101",
@@ -229,13 +230,16 @@ beforeEach(() => {
   mockPrisma.automation.findFirst.mockResolvedValue(null);
   mockPrisma.dmLog.findUnique.mockResolvedValue(null);
   mockPrisma.dmLog.create.mockResolvedValue({});
-  // Two different lookups share findFirst: the cross-campaign private-reply
-  // check (keyed on status SENT) and the postback's name lookup. Only the
-  // latter should resolve by default, or every comment would look like a
-  // duplicate of an already-answered one.
+  // Three different lookups share findFirst: the cross-campaign private-reply
+  // check (keyed on status SENT), the DM trigger's "has any campaign already
+  // answered this message" check (keyed on OR), and the name lookup. Only the
+  // last should resolve by default, or every comment and message would look
+  // like a duplicate of an already-answered one.
   mockPrisma.dmLog.findFirst.mockImplementation(
-    async (args: { where?: { status?: string } } = {}) =>
-      args.where?.status === "SENT" ? null : { commenterName: "commenter_user" }
+    async (args: { where?: { status?: string; OR?: unknown } } = {}) =>
+      args.where?.status === "SENT" || args.where?.OR
+        ? null
+        : { commenterName: "commenter_user" }
   );
   mockPrisma.dmLog.upsert.mockResolvedValue({});
   mockPrisma.dmLog.update.mockResolvedValue({});
@@ -1044,6 +1048,64 @@ describe("DM Worker — DM keyword trigger", () => {
 
   it("should not re-send when this message was already answered", async () => {
     mockPrisma.dmLog.findUnique.mockResolvedValue({ status: "SENT" });
+
+    const processor = getProcessor();
+    await processor(createMockMessageJob());
+
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+  });
+
+  it("should answer once, with the newest campaign, when several match the same DM", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...dmTriggerAutomation, id: "auto_old" },
+      {
+        ...dmTriggerAutomation,
+        id: "auto_new",
+        createdAt: new Date("2026-02-01T00:00:00Z"),
+        dmMessage: "Newest offer: https://example.com/new",
+      },
+      { ...dmTriggerAutomation, id: "auto_older", createdAt: new Date("2025-12-01T00:00:00Z") },
+    ]);
+
+    const processor = getProcessor();
+    await processor(createMockMessageJob());
+
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      "decrypted_token",
+      "ig_456",
+      "commenter_999",
+      "Newest offer: https://example.com/new"
+    );
+    expect(mockReserveWorkspaceDMSend).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          automationId_commentId: {
+            automationId: "auto_new",
+            commentId: "dm:mid_abc",
+          },
+        },
+      })
+    );
+  });
+
+  it("should not send when another campaign already answered this message", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...dmTriggerAutomation, id: "auto_old" },
+      {
+        ...dmTriggerAutomation,
+        id: "auto_new",
+        createdAt: new Date("2026-02-01T00:00:00Z"),
+      },
+    ]);
+    // auto_new has no log of its own, but auto_old answered before auto_new existed.
+    mockPrisma.dmLog.findFirst.mockImplementation(
+      async (args: { where?: { OR?: unknown } } = {}) =>
+        args.where?.OR ? { id: "log_from_auto_old" } : null
+    );
 
     const processor = getProcessor();
     await processor(createMockMessageJob());

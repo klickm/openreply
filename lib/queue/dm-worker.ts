@@ -31,6 +31,7 @@ import {
   hasInstagramCredentials,
   type InstagramContext,
 } from "@/lib/instagram/provider";
+import { pickMessageTrigger } from "@/lib/automation/message-trigger";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import {
   reserveDMSlot,
@@ -1176,7 +1177,8 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  * The user has messaged us, so the conversation is already open: this path
  * skips the opening DM (which exists to work around private-reply limits from
  * comments) and delivers the reveal directly, honouring the follow gate.
- * Dedup is per inbound message id, so each message triggers at most one reply.
+ * Each inbound message triggers at most one reply: when several campaigns
+ * match, `pickMessageTrigger` chooses one, and dedup is per inbound message id.
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
@@ -1201,258 +1203,269 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
 
   const dedupeId = `dm:${messageId}`;
 
-  for (const automation of automations) {
-    const matchResult = automation.matchAnyWord
-      ? { matched: true, matchedKeyword: null }
-      : matchKeywords(
-          messageText,
-          automation.keywords,
-          automation.wholeWordMatch
-        );
+  // One inbound message gets exactly one reply. Several campaigns can match
+  // the same DM (the same keyword reused across reels, or a message that
+  // happens to contain two campaigns' keywords); answering with every one of
+  // them sends the person a burst of DMs, which is what Instagram flags as spam.
+  const picked = pickMessageTrigger(messageText, automations);
+  if (!picked) return;
 
-    if (!matchResult.matched) continue;
+  const automation = picked.automation;
+  const matchResult = { matched: true, matchedKeyword: picked.matchedKeyword };
 
-    const existingLog = await prisma.dmLog.findUnique({
+  // A retry must not fall through to a different campaign: if any campaign has
+  // already answered this message (or Meta left its delivery unconfirmed),
+  // the message is done.
+  const alreadyAnswered = await prisma.dmLog.findFirst({
+    where: {
+      commentId: dedupeId,
+      automationId: { in: automations.map((a) => a.id) },
+      OR: [{ status: "SENT" }, { dmDeliveryUnconfirmed: true }],
+    },
+    select: { id: true },
+  });
+  if (alreadyAnswered) return;
+
+  const existingLog = await prisma.dmLog.findUnique({
+    where: {
+      automationId_commentId: {
+        automationId: automation.id,
+        commentId: dedupeId,
+      },
+    },
+  });
+
+  // Already replied to this message (or deliberately skipped it) — a retry
+  // of the job must not send a second DM.
+  if (
+    existingLog?.status === "SENT" ||
+    existingLog?.status === "SKIPPED_PLAN_LIMIT" ||
+    existingLog?.dmDeliveryUnconfirmed
+  ) {
+    return;
+  }
+
+  const logBase = {
+    workspaceId: automation.workspaceId,
+    automationId: automation.id,
+    instagramAccountId: automation.instagramAccountId,
+    commenterId: senderId,
+    commentText: messageText,
+    commentId: dedupeId,
+    matchedKeyword: matchResult.matchedKeyword,
+  };
+
+  if (!hasInstagramCredentials(automation.instagramAccount)) {
+    await prisma.dmLog.upsert({
       where: {
         automationId_commentId: {
           automationId: automation.id,
           commentId: dedupeId,
         },
       },
+      create: {
+        ...logBase,
+        status: "FAILED",
+        errorMessage: "No Instagram access token available",
+      },
+      update: {
+        status: "FAILED",
+        errorMessage: "No Instagram access token available",
+      },
     });
+    return;
+  }
 
-    // Already replied to this message (or deliberately skipped it) — a retry
-    // of the job must not send a second DM.
-    if (
-      existingLog?.status === "SENT" ||
-      existingLog?.status === "SKIPPED_PLAN_LIMIT" ||
-      existingLog?.dmDeliveryUnconfirmed
-    ) {
-      continue;
-    }
-
-    const logBase = {
-      workspaceId: automation.workspaceId,
-      automationId: automation.id,
-      instagramAccountId: automation.instagramAccountId,
-      commenterId: senderId,
-      commentText: messageText,
-      commentId: dedupeId,
-      matchedKeyword: matchResult.matchedKeyword,
-    };
-
-    if (!hasInstagramCredentials(automation.instagramAccount)) {
-      await prisma.dmLog.upsert({
-        where: {
-          automationId_commentId: {
-            automationId: automation.id,
-            commentId: dedupeId,
-          },
+  let accessToken: InstagramContext;
+  try {
+    accessToken = await createInstagramContext(
+      automation.instagramAccount,
+      `${job.id}:${automation.id}`
+    );
+  } catch {
+    await prisma.dmLog.upsert({
+      where: {
+        automationId_commentId: {
+          automationId: automation.id,
+          commentId: dedupeId,
         },
-        create: {
-          ...logBase,
-          status: "FAILED",
-          errorMessage: "No Instagram access token available",
-        },
-        update: {
-          status: "FAILED",
-          errorMessage: "No Instagram access token available",
-        },
-      });
-      continue;
-    }
-
-    let accessToken: InstagramContext;
-    try {
-      accessToken = await createInstagramContext(
-        automation.instagramAccount,
-        `${job.id}:${automation.id}`
-      );
-    } catch {
-      await prisma.dmLog.upsert({
-        where: {
-          automationId_commentId: {
-            automationId: automation.id,
-            commentId: dedupeId,
-          },
-        },
-        create: {
-          ...logBase,
-          status: "FAILED",
-          errorMessage: "Failed to decrypt Instagram access token",
-        },
-        update: {
-          status: "FAILED",
-          errorMessage: "Failed to decrypt Instagram access token",
-        },
-      });
-      continue;
-    }
-
-    // Reuse a name captured on an earlier interaction so {username} still
-    // renders — the messages webhook carries only the sender's IGSID.
-    const priorLog = await prisma.dmLog.findFirst({
-      where: { automationId: automation.id, commenterId: senderId },
-      select: { commenterName: true },
+      },
+      create: {
+        ...logBase,
+        status: "FAILED",
+        errorMessage: "Failed to decrypt Instagram access token",
+      },
+      update: {
+        status: "FAILED",
+        errorMessage: "Failed to decrypt Instagram access token",
+      },
     });
-    const commenterName = priorLog?.commenterName ?? null;
+    return;
+  }
 
-    // Follow gate: anyone not confirmed as a follower gets the prompt instead of
-    // the link, with the same `followcheck:` button that re-verifies on tap.
-    // `null` (unverifiable) prompts too — this is first contact, exactly like a
-    // comment, so it follows processComment's fail-closed rule rather than the
-    // postback path's fail-open one. Fail-open is only safe after a tap, where
-    // the user has already claimed to follow; here it would hand the link to
-    // anyone whose status the API happens not to resolve.
-    let sendFollowPrompt = false;
-    if (automation.requireFollow) {
-      const follows = await getUserFollowStatus({
+  // Reuse a name captured on an earlier interaction so {username} still
+  // renders — the messages webhook carries only the sender's IGSID.
+  const priorLog = await prisma.dmLog.findFirst({
+    where: { automationId: automation.id, commenterId: senderId },
+    select: { commenterName: true },
+  });
+  const commenterName = priorLog?.commenterName ?? null;
+
+  // Follow gate: anyone not confirmed as a follower gets the prompt instead of
+  // the link, with the same `followcheck:` button that re-verifies on tap.
+  // `null` (unverifiable) prompts too — this is first contact, exactly like a
+  // comment, so it follows processComment's fail-closed rule rather than the
+  // postback path's fail-open one. Fail-open is only safe after a tap, where
+  // the user has already claimed to follow; here it would hand the link to
+  // anyone whose status the API happens not to resolve.
+  let sendFollowPrompt = false;
+  if (automation.requireFollow) {
+    const follows = await getUserFollowStatus({
+      context: accessToken,
+      recipientId: senderId,
+    });
+    sendFollowPrompt =
+      accessToken.provider === "ZERNIO"
+        ? follows === false
+        : follows !== true;
+  }
+
+  if (!(await reserveRecipientSend(instagramAccountId, senderId))) {
+    await prisma.dmLog.upsert({
+      where: {
+        automationId_commentId: {
+          automationId: automation.id,
+          commentId: dedupeId,
+        },
+      },
+      create: {
+        ...logBase,
+        status: "SKIPPED_RATE_LIMIT",
+        errorMessage: RECIPIENT_CAP_MESSAGE,
+      },
+      update: {
+        status: "SKIPPED_RATE_LIMIT",
+        errorMessage: RECIPIENT_CAP_MESSAGE,
+      },
+    });
+    return;
+  }
+
+  const usage = await reserveWorkspaceDMSend(automation.workspaceId);
+  if (!usage.allowed) {
+    await prisma.dmLog.upsert({
+      where: {
+        automationId_commentId: {
+          automationId: automation.id,
+          commentId: dedupeId,
+        },
+      },
+      create: {
+        ...logBase,
+        status: "SKIPPED_PLAN_LIMIT",
+        errorMessage: `Monthly DM limit reached (${usage.limit})`,
+      },
+      update: {
+        status: "SKIPPED_PLAN_LIMIT",
+        errorMessage: `Monthly DM limit reached (${usage.limit})`,
+      },
+    });
+    return;
+  }
+
+  try {
+    if (sendFollowPrompt) {
+      const promptText = renderMessageWithoutLink({
+        message:
+          automation.followPromptMessage ||
+          "Almost there! Follow me and tap the button below to grab your link 💛",
+        commenterName,
+      });
+      await sendDirectMessageWithButton({
         context: accessToken,
-        recipientId: senderId,
+        instagramAccountId: automation.instagramAccount.instagramId,
+        userId: senderId,
+        text: promptText,
+        buttonTitle: automation.followPromptButtonLabel || "I'm following ✅",
+        payload: `followcheck:${automation.id}`,
       });
-      sendFollowPrompt =
-        accessToken.provider === "ZERNIO"
-          ? follows === false
-          : follows !== true;
-    }
+    } else {
+      await sendRevealDirectMessage({
+        accessToken: accessToken,
+        automation: automation,
+        userId: senderId,
+        commenterName: commenterName,
+        context: "message trigger",
+      });
 
-    if (!(await reserveRecipientSend(instagramAccountId, senderId))) {
-      await prisma.dmLog.upsert({
-        where: {
-          automationId_commentId: {
+      // The link has been delivered, so the appreciation follow-up applies
+      // here exactly as it does after a button tap. Not scheduled behind the
+      // follow prompt — no link went out yet in that branch.
+      if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
+        await getDMQueue().add(
+          FOLLOWUP_JOB_NAME,
+          {
+            instagramAccountId: automation.instagramAccount.instagramId,
+            accountConnectionId: automation.instagramAccountId,
+            userId: senderId,
             automationId: automation.id,
-            commentId: dedupeId,
+            commenterName,
           },
-        },
-        create: {
-          ...logBase,
-          status: "SKIPPED_RATE_LIMIT",
-          errorMessage: RECIPIENT_CAP_MESSAGE,
-        },
-        update: {
-          status: "SKIPPED_RATE_LIMIT",
-          errorMessage: RECIPIENT_CAP_MESSAGE,
-        },
-      });
-      continue;
-    }
-
-    const usage = await reserveWorkspaceDMSend(automation.workspaceId);
-    if (!usage.allowed) {
-      await prisma.dmLog.upsert({
-        where: {
-          automationId_commentId: {
-            automationId: automation.id,
-            commentId: dedupeId,
-          },
-        },
-        create: {
-          ...logBase,
-          status: "SKIPPED_PLAN_LIMIT",
-          errorMessage: `Monthly DM limit reached (${usage.limit})`,
-        },
-        update: {
-          status: "SKIPPED_PLAN_LIMIT",
-          errorMessage: `Monthly DM limit reached (${usage.limit})`,
-        },
-      });
-      continue;
-    }
-
-    try {
-      if (sendFollowPrompt) {
-        const promptText = renderMessageWithoutLink({
-          message:
-            automation.followPromptMessage ||
-            "Almost there! Follow me and tap the button below to grab your link 💛",
-          commenterName,
-        });
-        await sendDirectMessageWithButton({
-          context: accessToken,
-          instagramAccountId: automation.instagramAccount.instagramId,
-          userId: senderId,
-          text: promptText,
-          buttonTitle: automation.followPromptButtonLabel || "I'm following ✅",
-          payload: `followcheck:${automation.id}`,
-        });
-      } else {
-        await sendRevealDirectMessage({
-          accessToken: accessToken,
-          automation: automation,
-          userId: senderId,
-          commenterName: commenterName,
-          context: "message trigger",
-        });
-
-        // The link has been delivered, so the appreciation follow-up applies
-        // here exactly as it does after a button tap. Not scheduled behind the
-        // follow prompt — no link went out yet in that branch.
-        if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-          await getDMQueue().add(
-            FOLLOWUP_JOB_NAME,
-            {
-              instagramAccountId: automation.instagramAccount.instagramId,
-              accountConnectionId: automation.instagramAccountId,
-              userId: senderId,
-              automationId: automation.id,
-              commenterName,
-            },
-            {
-              delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
-              jobId: `followup_${automation.id}_${senderId}`,
-            }
-          );
-        }
+          {
+            delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
+            jobId: `followup_${automation.id}_${senderId}`,
+          }
+        );
       }
-
-      await prisma.dmLog.upsert({
-        where: {
-          automationId_commentId: {
-            automationId: automation.id,
-            commentId: dedupeId,
-          },
-        },
-        create: {
-          ...logBase,
-          commenterName,
-          status: "SENT",
-          dmSentAt: new Date(),
-        },
-        update: {
-          status: "SENT",
-          dmSentAt: new Date(),
-          errorMessage: null,
-        },
-      });
-    } catch (error) {
-      await releaseWorkspaceDMReservation(
-        automation.workspaceId,
-        usage.periodStart
-      );
-      await prisma.dmLog.upsert({
-        where: {
-          automationId_commentId: {
-            automationId: automation.id,
-            commentId: dedupeId,
-          },
-        },
-        create: {
-          ...logBase,
-          commenterName,
-          status: "FAILED",
-          attempts: job.attemptsMade + 1,
-          errorMessage: formatError(error),
-          dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
-        },
-        update: {
-          status: "FAILED",
-          attempts: job.attemptsMade + 1,
-          errorMessage: formatError(error),
-          dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
-        },
-      });
-      throw error;
     }
+
+    await prisma.dmLog.upsert({
+      where: {
+        automationId_commentId: {
+          automationId: automation.id,
+          commentId: dedupeId,
+        },
+      },
+      create: {
+        ...logBase,
+        commenterName,
+        status: "SENT",
+        dmSentAt: new Date(),
+      },
+      update: {
+        status: "SENT",
+        dmSentAt: new Date(),
+        errorMessage: null,
+      },
+    });
+  } catch (error) {
+    await releaseWorkspaceDMReservation(
+      automation.workspaceId,
+      usage.periodStart
+    );
+    await prisma.dmLog.upsert({
+      where: {
+        automationId_commentId: {
+          automationId: automation.id,
+          commentId: dedupeId,
+        },
+      },
+      create: {
+        ...logBase,
+        commenterName,
+        status: "FAILED",
+        attempts: job.attemptsMade + 1,
+        errorMessage: formatError(error),
+        dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
+      },
+      update: {
+        status: "FAILED",
+        attempts: job.attemptsMade + 1,
+        errorMessage: formatError(error),
+        dmDeliveryUnconfirmed: isDeliveryUnconfirmed(error),
+      },
+    });
+    throw error;
   }
 }
 
