@@ -32,6 +32,7 @@ import {
   type InstagramContext,
 } from "@/lib/instagram/provider";
 import { pickMessageTrigger } from "@/lib/automation/message-trigger";
+import { isReadFallbackDue } from "@/lib/automation/read-fallback";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import {
   reserveDMSlot,
@@ -881,19 +882,18 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   const dedupeId = `reveal:${userId}`;
 
   if (fallback) {
-    const existingReveal = await prisma.dmLog.findUnique({
-      where: {
-        automationId_commentId: {
-          automationId: automation.id,
-          commentId: dedupeId,
-        },
+    // Re-checked here, five minutes after the read that scheduled this job: a
+    // button tap or a DM keyword reply may have delivered the reveal since.
+    const logs = await prisma.dmLog.findMany({
+      where: { automationId: automation.id, commenterId: userId },
+      select: {
+        commentId: true,
+        status: true,
+        dmSentAt: true,
+        dmDeliveryUnconfirmed: true,
       },
     });
-    if (
-      existingReveal?.status === "SENT" ||
-      existingReveal?.dmDeliveryUnconfirmed
-    )
-      return;
+    if (!isReadFallbackDue(logs)) return;
   }
 
   // Personalize {username} from the opening DM log for this user, if present.

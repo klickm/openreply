@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/db/client';
+import { isReadFallbackDue } from '@/lib/automation/read-fallback';
 import { getDMQueue, MESSAGE_JOB_NAME, POSTBACK_JOB_NAME } from '@/lib/queue/client';
 import { parseCommentEvents, parseMessageEvents, parsePostbackEvents, parseReadEvents } from '@/lib/meta/webhook';
 import { Prisma, type InstagramProvider } from '@/app/generated/prisma/client';
@@ -136,10 +137,13 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
     );
 
     for (const event of readEvents) {
-      const openingLogs = await prisma.dmLog.findMany({
+      // A read receipt covers the whole conversation, so it says nothing about
+      // which message was read. Only a campaign with a recent opening DM whose
+      // reveal has not gone out yet gets a fallback — never every campaign the
+      // person has ever heard from.
+      const logs = await prisma.dmLog.findMany({
         where: {
           commenterId: event.userId,
-          status: "SENT",
           automation: {
             isActive: true,
             openingDmEnabled: true,
@@ -149,32 +153,36 @@ export async function processInstagramWebhook({ payload: incoming, provider, wor
           },
         },
         select: {
-          automation: {
-            select: {
-              id: true,
-            },
-          },
+          automationId: true,
+          commentId: true,
+          status: true,
+          dmSentAt: true,
+          dmDeliveryUnconfirmed: true,
         },
       });
 
-      const scheduledAutomationIds = new Set<string>();
-      for (const log of openingLogs) {
-        const automation = log.automation;
-        if (scheduledAutomationIds.has(automation.id)) continue;
-        scheduledAutomationIds.add(automation.id);
+      const logsByAutomation = new Map<string, typeof logs>();
+      for (const log of logs) {
+        const group = logsByAutomation.get(log.automationId);
+        if (group) group.push(log);
+        else logsByAutomation.set(log.automationId, [log]);
+      }
+
+      for (const [automationId, automationLogs] of logsByAutomation) {
+        if (!isReadFallbackDue(automationLogs)) continue;
 
         await queue.add(
           POSTBACK_JOB_NAME,
           {
             instagramAccountId: event.instagramAccountId,
-          accountConnectionId: accountMap.get(event.instagramAccountId)?.id,
+            accountConnectionId: accountMap.get(event.instagramAccountId)?.id,
             userId: event.userId,
-            payload: `reveal:${automation.id}`,
+            payload: `reveal:${automationId}`,
             fallback: true,
           },
           {
             delay: OPENING_DM_READ_FALLBACK_DELAY_MS,
-            jobId: `read_fallback_${event.instagramAccountId}_${event.userId}_${automation.id}`,
+            jobId: `read_fallback_${event.instagramAccountId}_${event.userId}_${automationId}`,
           }
         );
       }

@@ -28,6 +28,7 @@ const {
     dmLog: {
       findUnique: vi.fn(),
       findFirst: vi.fn(),
+      findMany: vi.fn(),
       upsert: vi.fn(),
       update: vi.fn(),
       create: vi.fn(),
@@ -241,6 +242,16 @@ beforeEach(() => {
         ? null
         : { commenterName: "commenter_user" }
   );
+  // The read fallback reads every log the campaign holds for the person. By
+  // default that is one opening DM sent a minute ago and no reveal yet.
+  mockPrisma.dmLog.findMany.mockImplementation(async () => [
+    {
+      commentId: "comment_555",
+      status: "SENT",
+      dmSentAt: new Date(Date.now() - 60_000),
+      dmDeliveryUnconfirmed: false,
+    },
+  ]);
   mockPrisma.dmLog.upsert.mockResolvedValue({});
   mockPrisma.dmLog.update.mockResolvedValue({});
   mockPrisma.instagramAccount.findUnique.mockResolvedValue({
@@ -724,14 +735,11 @@ describe("DM Worker — Full Pipeline", () => {
       })
     );
 
-    expect(mockPrisma.dmLog.findUnique).toHaveBeenCalledWith({
-      where: {
-        automationId_commentId: {
-          automationId: "auto_789",
-          commentId: "reveal:commenter_999",
-        },
-      },
-    });
+    expect(mockPrisma.dmLog.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { automationId: "auto_789", commenterId: "commenter_999" },
+      })
+    );
     expect(mockSendDirectMessage).toHaveBeenCalledWith(
       "decrypted_token",
       "ig_456",
@@ -740,16 +748,85 @@ describe("DM Worker — Full Pipeline", () => {
     );
   });
 
+  it("should not deliver a read fallback when the DM keyword trigger already sent the reveal", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...mockAutomation,
+      trackedLinks: [],
+    });
+    // A story reply: the reveal went out directly and is logged under dm:<mid>.
+    mockPrisma.dmLog.findMany.mockResolvedValue([
+      {
+        commentId: "dm:mid_abc",
+        status: "SENT",
+        dmSentAt: new Date(Date.now() - 60_000),
+        dmDeliveryUnconfirmed: false,
+      },
+    ]);
+
+    const processor = getProcessor();
+    await processor(
+      createMockPostbackJob({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "reveal:auto_789",
+        fallback: true,
+      })
+    );
+
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+  });
+
+  it("should not deliver a read fallback for an opening DM sent weeks ago", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      ...mockAutomation,
+      trackedLinks: [],
+    });
+    mockPrisma.dmLog.findMany.mockResolvedValue([
+      {
+        commentId: "comment_555",
+        status: "SENT",
+        dmSentAt: new Date(Date.now() - 20 * 24 * 60 * 60_000),
+        dmDeliveryUnconfirmed: false,
+      },
+    ]);
+
+    const processor = getProcessor();
+    await processor(
+      createMockPostbackJob({
+        instagramAccountId: "ig_456",
+        userId: "commenter_999",
+        payload: "reveal:auto_789",
+        fallback: true,
+      })
+    );
+
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockReserveWorkspaceDMSend).not.toHaveBeenCalled();
+  });
+
   it("should not deliver a read fallback when the button tap already sent the reveal", async () => {
     mockPrisma.automation.findMany.mockResolvedValue([]);
     mockPrisma.automation.findFirst.mockResolvedValue({
       ...mockAutomation,
       trackedLinks: [],
     });
-    mockPrisma.dmLog.findUnique.mockResolvedValue({
-      id: "existing_reveal",
-      status: "SENT",
-    });
+    mockPrisma.dmLog.findMany.mockResolvedValue([
+      {
+        commentId: "comment_555",
+        status: "SENT",
+        dmSentAt: new Date(Date.now() - 10 * 60_000),
+        dmDeliveryUnconfirmed: false,
+      },
+      {
+        commentId: "reveal:commenter_999",
+        status: "SENT",
+        dmSentAt: new Date(Date.now() - 8 * 60_000),
+        dmDeliveryUnconfirmed: false,
+      },
+    ]);
 
     const processor = getProcessor();
     await processor(
