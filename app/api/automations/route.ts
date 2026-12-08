@@ -19,6 +19,18 @@ import {
 // immediately), so never cache it at the route or CDN layer.
 export const dynamic = "force-dynamic";
 
+// Story-trigger fields. The permalink / thumbnail / timestamp are only a
+// display snapshot of the picked story; matching uses storyId alone.
+const storyIdSchema = z.string().trim().min(1).max(64);
+const storyTimestampSchema = z
+  .string()
+  .max(64)
+  .refine((v) => !Number.isNaN(Date.parse(v)), "Invalid story timestamp");
+
+function toStoryDate(value: string | null | undefined): Date | null {
+  return value ? new Date(value) : null;
+}
+
 const createAutomationSchema = z
   .object({
     name: z.string().min(1).max(100),
@@ -31,6 +43,11 @@ const createAutomationSchema = z
     keywords: z.array(z.string().min(1).max(50)).max(10).optional().default([]),
     matchAnyWord: z.boolean().optional().default(false),
     dmTriggerEnabled: z.boolean().optional().default(false),
+    storyTriggerEnabled: z.boolean().optional().default(false),
+    storyId: storyIdSchema.optional().nullable(),
+    storyPermalink: z.string().url().max(2048).optional().nullable(),
+    storyThumbUrl: z.string().url().max(4096).optional().nullable(),
+    storyTimestamp: storyTimestampSchema.optional().nullable(),
     dmMessage: z.string().min(1).max(1000),
     openingDmEnabled: z.boolean().optional().default(false),
     openingDmMessage: z.string().max(1000).optional().nullable(),
@@ -65,9 +82,14 @@ const createAutomationSchema = z
     isActive: z.boolean().optional().default(true),
     wholeWordMatch: z.boolean().optional().default(true),
   })
-  // A campaign must target a specific post, any post, or the next reel.
+  // A campaign must target a specific post, any post, the next reel, or
+  // replies to a story.
   .refine(
-    (d) => d.matchAnyPost || d.pendingNextReel || Boolean(d.postId),
+    (d) =>
+      d.storyTriggerEnabled ||
+      d.matchAnyPost ||
+      d.pendingNextReel ||
+      Boolean(d.postId),
     { message: "Choose which post(s) trigger the campaign", path: ["postId"] }
   )
   // And it must match either specific words or any word.
@@ -94,6 +116,11 @@ const updateAutomationSchema = z.object({
   keywords: z.array(z.string().min(1).max(50)).max(10).optional(),
   matchAnyWord: z.boolean().optional(),
   dmTriggerEnabled: z.boolean().optional(),
+  storyTriggerEnabled: z.boolean().optional(),
+  storyId: storyIdSchema.optional().nullable(),
+  storyPermalink: z.string().url().max(2048).optional().nullable(),
+  storyThumbUrl: z.string().url().max(4096).optional().nullable(),
+  storyTimestamp: storyTimestampSchema.optional().nullable(),
   dmMessage: z.string().min(1).max(1000).optional(),
   openingDmEnabled: z.boolean().optional(),
   openingDmMessage: z.string().max(1000).optional().nullable(),
@@ -352,10 +379,16 @@ export async function POST(request: NextRequest) {
     secondaryLabel: parsed.data.secondaryButtonLabel,
   });
 
-  const { pendingNextReel, matchAnyPost, matchAnyWord, openingDmEnabled } =
-    parsed.data;
+  const { matchAnyWord, openingDmEnabled } = parsed.data;
+  // A story campaign answers story replies only: no post trigger, no DM
+  // keyword trigger, and no public comment reply (there is no comment).
+  const isStory = parsed.data.storyTriggerEnabled;
+  const pendingNextReel = isStory ? false : parsed.data.pendingNextReel;
+  const matchAnyPost = isStory ? false : parsed.data.matchAnyPost;
+  const storyId = isStory ? parsed.data.storyId ?? null : null;
+  const publicReplyEnabled = isStory ? false : parsed.data.publicReplyEnabled;
   // A post is only stored for the "specific post" trigger.
-  const isSpecificPost = !pendingNextReel && !matchAnyPost;
+  const isSpecificPost = !isStory && !pendingNextReel && !matchAnyPost;
   const publicReplyList = (
     parsed.data.publicReplyMessages.length > 0
       ? parsed.data.publicReplyMessages
@@ -377,7 +410,12 @@ export async function POST(request: NextRequest) {
       matchAnyPost,
       keywords: matchAnyWord ? [] : parsed.data.keywords,
       matchAnyWord,
-      dmTriggerEnabled: parsed.data.dmTriggerEnabled,
+      dmTriggerEnabled: isStory ? false : parsed.data.dmTriggerEnabled,
+      storyTriggerEnabled: isStory,
+      storyId,
+      storyPermalink: storyId ? parsed.data.storyPermalink ?? null : null,
+      storyThumbUrl: storyId ? parsed.data.storyThumbUrl ?? null : null,
+      storyTimestamp: storyId ? toStoryDate(parsed.data.storyTimestamp) : null,
       dmMessage: parsed.data.dmMessage,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled
@@ -401,11 +439,9 @@ export async function POST(request: NextRequest) {
       followUpDelayMinutes: parsed.data.followUpEnabled
         ? parsed.data.followUpDelayMinutes
         : 0,
-      publicReplyEnabled: parsed.data.publicReplyEnabled,
-      publicReplyMessages: parsed.data.publicReplyEnabled
-        ? publicReplyList
-        : [],
-      publicReplyMessage: parsed.data.publicReplyEnabled
+      publicReplyEnabled,
+      publicReplyMessages: publicReplyEnabled ? publicReplyList : [],
+      publicReplyMessage: publicReplyEnabled
         ? publicReplyList[0] ?? parsed.data.publicReplyMessage ?? null
         : null,
       isActive: parsed.data.isActive,
@@ -483,8 +519,13 @@ export async function PATCH(request: NextRequest) {
     trackedDestinationUrl,
     secondaryDestinationUrl,
     secondaryButtonLabel,
-    ...automationData
+    storyTimestamp,
+    ...fields
   } = parsed.data;
+  const automationData: typeof fields & { storyTimestamp?: Date | null } =
+    storyTimestamp === undefined
+      ? fields
+      : { ...fields, storyTimestamp: toStoryDate(storyTimestamp) };
 
   // Keep dependent fields consistent: any-word clears keywords; a disabled
   // opening DM clears its message and button.
@@ -505,6 +546,25 @@ export async function PATCH(request: NextRequest) {
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;
     automationData.postUrl = null;
+  }
+  // A story campaign answers story replies only (see POST).
+  if (automationData.storyTriggerEnabled === true) {
+    automationData.postId = null;
+    automationData.postUrl = null;
+    automationData.matchAnyPost = false;
+    automationData.pendingNextReel = false;
+    automationData.dmTriggerEnabled = false;
+    automationData.publicReplyEnabled = false;
+  }
+  // Leaving the story trigger, or switching to any story, drops the story.
+  if (
+    automationData.storyTriggerEnabled === false ||
+    automationData.storyId === null
+  ) {
+    automationData.storyId = null;
+    automationData.storyPermalink = null;
+    automationData.storyThumbUrl = null;
+    automationData.storyTimestamp = null;
   }
   // Keep the public-reply variations list and the legacy single field in sync.
   if (automationData.publicReplyMessages !== undefined) {

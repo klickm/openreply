@@ -21,6 +21,8 @@ interface Campaign {
   postUrl: string | null;
   pendingNextReel: boolean;
   matchAnyPost: boolean;
+  storyTriggerEnabled?: boolean;
+  storyId?: string | null;
   keywords: string[];
   matchAnyWord: boolean;
   dmMessage: string;
@@ -435,6 +437,11 @@ export default function CampaignsPage() {
                   {auto.pendingNextReel && (
                     <span className="shrink-0 rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-warning">
                       {t("Waiting for next reel")}
+                    </span>
+                  )}
+                  {auto.storyTriggerEnabled && (
+                    <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
+                      {auto.storyId ? t("Story reply · specific story") : t("Story reply · any story")}
                     </span>
                   )}
                   {auto.requireFollow && (

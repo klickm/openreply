@@ -3,7 +3,10 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { pickMessageTrigger } from "../lib/automation/message-trigger";
+import {
+  pickInboundTrigger,
+  pickMessageTrigger,
+} from "../lib/automation/message-trigger";
 
 function campaign(
   name: string,
@@ -69,5 +72,93 @@ describe("pickMessageTrigger", () => {
       campaign("ad", ["ad"], "2026-12-02"),
     ]);
     expect(picked).toBeNull();
+  });
+});
+
+describe("pickInboundTrigger", () => {
+  function inbound(
+    name: string,
+    keywords: string[],
+    createdAt: string,
+    trigger: {
+      dm?: boolean;
+      story?: boolean;
+      storyId?: string | null;
+      matchAnyWord?: boolean;
+    }
+  ) {
+    return {
+      ...campaign(name, keywords, createdAt, {
+        matchAnyWord: trigger.matchAnyWord,
+      }),
+      dmTriggerEnabled: trigger.dm ?? false,
+      storyTriggerEnabled: trigger.story ?? false,
+      storyId: trigger.storyId ?? null,
+    };
+  }
+
+  it("never answers a plain DM with a story campaign", () => {
+    const picked = pickInboundTrigger("leite", undefined, [
+      inbound("story", ["leite"], "2026-12-08", { story: true }),
+    ]);
+    expect(picked).toBeNull();
+  });
+
+  it("answers a story reply with a campaign for any story", () => {
+    const picked = pickInboundTrigger("LEITE", "story_1", [
+      inbound("story", ["leite"], "2026-12-08", { story: true }),
+    ]);
+    expect(picked?.automation.name).toBe("story");
+    expect(picked?.matchedKeyword).toBe("leite");
+  });
+
+  it("ignores a campaign bound to a different story", () => {
+    const picked = pickInboundTrigger("leite", "story_2", [
+      inbound("other story", ["leite"], "2026-12-08", {
+        story: true,
+        storyId: "story_1",
+      }),
+    ]);
+    expect(picked).toBeNull();
+  });
+
+  it("prefers this exact story, then any story, then the plain DM trigger", () => {
+    const candidates = [
+      inbound("dm", ["leite"], "2026-12-09", { dm: true }),
+      inbound("any story", ["leite"], "2026-12-09", { story: true }),
+      inbound("this story", ["leite"], "2026-12-01", {
+        story: true,
+        storyId: "story_1",
+      }),
+    ];
+    expect(pickInboundTrigger("leite", "story_1", candidates)?.automation.name).toBe(
+      "this story"
+    );
+    expect(pickInboundTrigger("leite", "story_2", candidates)?.automation.name).toBe(
+      "any story"
+    );
+    expect(pickInboundTrigger("leite", undefined, candidates)?.automation.name).toBe(
+      "dm"
+    );
+  });
+
+  it("still lets a plain DM campaign answer a story reply when no story campaign matches", () => {
+    const picked = pickInboundTrigger("black", "story_1", [
+      inbound("story", ["leite"], "2026-12-08", { story: true }),
+      inbound("black", ["black"], "2026-10-22", { dm: true }),
+    ]);
+    expect(picked?.automation.name).toBe("black");
+  });
+
+  it("lets a story campaign answer any reply when it matches any word", () => {
+    const picked = pickInboundTrigger("que legal!", "story_1", [
+      inbound("story", [], "2026-12-08", {
+        story: true,
+        storyId: "story_1",
+        matchAnyWord: true,
+      }),
+    ]);
+    expect(picked?.automation.name).toBe("story");
+    expect(picked?.matchedKeyword).toBeNull();
   });
 });

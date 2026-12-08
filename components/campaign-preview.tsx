@@ -26,6 +26,9 @@ interface CampaignPreviewProps {
   // The DM keyword trigger gets its own thread: the user messages first, and
   // the opening DM is skipped because the conversation is already open.
   dmTriggerEnabled: boolean;
+  // A story-reply campaign has no post or comment thread: only the reply
+  // conversation is shown.
+  storyMode?: boolean;
   publicReplyEnabled: boolean;
   publicReplyMessage: string;
   openingDmEnabled: boolean;
@@ -482,19 +485,25 @@ function DmScreen({
 export default function CampaignPreview(props: CampaignPreviewProps) {
   const { t } = useI18n();
   const { tab, onTabChange } = props;
-  const tabs: { key: PreviewTab; label: string }[] = [
-    { key: "post", label: t("Post") },
-    { key: "comments", label: t("Comments") },
-    { key: "dm", label: "DM" },
-    ...(props.dmTriggerEnabled
-      ? [{ key: "dmTrigger" as const, label: t("DM trigger") }]
-      : []),
-  ];
+  const tabs: { key: PreviewTab; label: string }[] = props.storyMode
+    ? [{ key: "dmTrigger", label: t("Story reply") }]
+    : [
+        { key: "post", label: t("Post") },
+        { key: "comments", label: t("Comments") },
+        { key: "dm", label: "DM" },
+        ...(props.dmTriggerEnabled
+          ? [{ key: "dmTrigger" as const, label: t("DM trigger") }]
+          : []),
+      ];
 
   // The DM-trigger tab disappears when the trigger is switched off; fall back
-  // to the comment thread rather than rendering an empty phone.
-  const activeTab: PreviewTab =
-    tab === "dmTrigger" && !props.dmTriggerEnabled ? "dm" : tab;
+  // to the comment thread rather than rendering an empty phone. A story
+  // campaign only has the reply conversation.
+  const activeTab: PreviewTab = props.storyMode
+    ? "dmTrigger"
+    : tab === "dmTrigger" && !props.dmTriggerEnabled
+      ? "dm"
+      : tab;
 
   return (
     <div className="flex flex-col items-center gap-5">

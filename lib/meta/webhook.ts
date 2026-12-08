@@ -83,6 +83,8 @@ interface WebhookEntry {
       is_deleted?: boolean;
       is_unsupported?: boolean;
       attachments?: Array<{ type?: string }>;
+      // Present when the message is a reply to one of the account's stories.
+      reply_to?: { mid?: string; story?: { id?: string; url?: string } };
     };
   }>;
 }
@@ -92,6 +94,8 @@ export interface WebhookMessageEvent {
   messageId: string;
   messageText: string;
   senderId: string;
+  // The story this message replies to, when it is a story reply.
+  storyId?: string;
 }
 
 export interface WebhookPostbackEvent {
@@ -228,11 +232,16 @@ export function parseMessageEvents(
       // Ignore anything the connected account sent to itself.
       if (senderId === accountId) continue;
 
+      // A reply to a story arrives as an ordinary DM that carries the story
+      // id, which is what story-triggered campaigns match on.
+      const storyId = message.reply_to?.story?.id?.trim();
+
       events.push({
         instagramAccountId: accountId,
         messageId,
         messageText: text,
         senderId,
+        ...(storyId ? { storyId } : {}),
       });
     }
   }

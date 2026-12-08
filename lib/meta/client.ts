@@ -648,6 +648,27 @@ export async function getUserMedia(
   return data.data;
 }
 
+const STORY_FIELDS =
+  "id,media_type,media_url,thumbnail_url,permalink,timestamp";
+
+/**
+ * The account's stories that are live right now. Instagram only returns a
+ * story for the 24 hours it is up, so this is what a story-triggered campaign
+ * can still be bound to.
+ */
+export async function getUserStories(
+  accessToken: string
+): Promise<InstagramMedia[]> {
+  const url = new URL(`${instagramGraphBase()}/me/stories`);
+  url.searchParams.set("fields", STORY_FIELDS);
+  url.searchParams.set("limit", "100");
+  url.searchParams.set("access_token", accessToken);
+
+  const response = await fetch(url.toString());
+  const data = await handleResponse<{ data: InstagramMedia[] }>(response);
+  return data.data ?? [];
+}
+
 /**
  * Fetch media by following pagination cursors until `max` items are collected
  * or there are no more pages. Pass a large `max` for an "all time" view; the

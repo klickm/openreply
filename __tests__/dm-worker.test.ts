@@ -1288,6 +1288,86 @@ describe("DM Worker — DM keyword trigger", () => {
   });
 });
 
+describe("DM Worker — story reply trigger", () => {
+  const storyAutomation = {
+    ...mockAutomation,
+    dmTriggerEnabled: false,
+    storyTriggerEnabled: true,
+    storyId: null,
+    requireFollow: false,
+    followPromptMessage: null,
+    followPromptButtonLabel: null,
+  };
+
+  function createStoryReplyJob(data: Record<string, unknown> = {}) {
+    return {
+      name: "process-message",
+      data: {
+        instagramAccountId: "ig_456",
+        messageId: "mid_story",
+        messageText: "LINK",
+        senderId: "commenter_999",
+        storyId: "story_1",
+        ...data,
+      },
+      id: "message_job_story",
+      attemptsMade: 0,
+    };
+  }
+
+  beforeEach(() => {
+    mockPrisma.automation.findMany.mockResolvedValue([storyAutomation]);
+  });
+
+  it("should answer a reply to a story and log which story it was", async () => {
+    const processor = getProcessor();
+    await processor(createStoryReplyJob());
+
+    expect(mockPrisma.automation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [{ dmTriggerEnabled: true }, { storyTriggerEnabled: true }],
+          isActive: true,
+        }),
+      })
+    );
+    expect(mockSendDirectMessage).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          commentId: "dm:mid_story",
+          storyId: "story_1",
+          status: "SENT",
+        }),
+      })
+    );
+  });
+
+  it("should only look at DM-trigger campaigns for a plain DM", async () => {
+    const processor = getProcessor();
+    await processor(createStoryReplyJob({ storyId: undefined }));
+
+    const where = mockPrisma.automation.findMany.mock.calls[0][0].where;
+    expect(where.dmTriggerEnabled).toBe(true);
+    expect(where).not.toHaveProperty("OR");
+    // Even if a story campaign came back, a plain DM never fires it.
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+  });
+
+  it("should not answer a reply to a different story than the campaign's", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...storyAutomation, storyId: "story_1" },
+    ]);
+
+    const processor = getProcessor();
+    await processor(createStoryReplyJob({ storyId: "story_2" }));
+
+    expect(mockSendDirectMessage).not.toHaveBeenCalled();
+    expect(mockSendDirectMessageWithLinkButton).not.toHaveBeenCalled();
+  });
+});
+
 describe("Zernio worker routing", () => {
   it("fails open on unknown follow status and sends once through the selected provider", async () => {
     mockPrisma.zernioConnection.findUnique.mockResolvedValue({

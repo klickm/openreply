@@ -108,6 +108,24 @@ export async function getUserMedia({
   }));
 }
 
+/** Thrown when the connection provider cannot list stories. */
+export class StoriesUnsupportedError extends Error {
+  name = "StoriesUnsupportedError";
+}
+
+export async function getUserStories({
+  context,
+}: {
+  context: InstagramContext;
+}): Promise<meta.InstagramMedia[]> {
+  if (context.provider !== "META") {
+    throw new StoriesUnsupportedError(
+      "Picking a specific story needs a direct Meta connection. Use any story instead."
+    );
+  }
+  return meta.getUserStories(context.accessToken);
+}
+
 export async function getAllUserMedia({
   context,
   max = 500,

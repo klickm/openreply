@@ -17,6 +17,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
+import StoryPicker, {
+  STORY_LIFETIME_MS,
+  storyThumb as pickStoryThumb,
+  type InstagramStory,
+} from "@/components/story-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
 import { readCache, writeCache } from "@/lib/client-cache";
 import {
@@ -25,7 +30,9 @@ import {
   type ImportRow,
 } from "@/lib/import-queue";
 
+type TriggerType = "comment" | "story";
 type TriggerScope = "specific" | "any" | "next";
+type StoryScope = "any" | "specific";
 type MatchMode = "specific" | "any";
 
 interface LoadedCampaign {
@@ -38,6 +45,11 @@ interface LoadedCampaign {
   keywords: string[];
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
+  storyTriggerEnabled?: boolean;
+  storyId?: string | null;
+  storyPermalink?: string | null;
+  storyThumbUrl?: string | null;
+  storyTimestamp?: string | null;
   dmMessage: string;
   openingDmEnabled: boolean;
   openingDmMessage: string | null;
@@ -130,6 +142,45 @@ function Toggle({
   );
 }
 
+/** Wall clock for countdowns, ticking once a minute. Null until mounted. */
+function useNow(intervalMs = 60_000): number | null {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    // Reading the clock after mount keeps render pure.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+function StoryExpiryNote({
+  timestamp,
+  now,
+}: {
+  timestamp: string | null;
+  now: number | null;
+}) {
+  const { t } = useI18n();
+  const posted = timestamp ? Date.parse(timestamp) : NaN;
+  if (Number.isNaN(posted) || now === null) return null;
+  const expiresAt = posted + STORY_LIFETIME_MS;
+  const when = new Date(expiresAt).toLocaleString(undefined, {
+    dateStyle: "short",
+    timeStyle: "short",
+  });
+  return now < expiresAt ? (
+    <p className="text-xs text-muted">
+      {t("This story expires {when}. After that nobody can reply to it, so the campaign stops firing, unless you add the story to a Highlight.", { when })}
+    </p>
+  ) : (
+    <p className="rounded border border-warning/30 bg-warning/10 p-2 text-xs text-foreground">
+      {t("This story expired {when}. The campaign only fires again if the story is in a Highlight.", { when })}
+    </p>
+  );
+}
+
 export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderProps) {
   const { t } = useI18n();
   const router = useRouter();
@@ -146,7 +197,15 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [isActive, setIsActive] = useState(true);
 
+  const [triggerType, setTriggerType] = useState<TriggerType>("comment");
   const [triggerScope, setTriggerScope] = useState<TriggerScope>("specific");
+  const [storyScope, setStoryScope] = useState<StoryScope>("any");
+  const [storyId, setStoryId] = useState<string | null>(null);
+  const [storyPermalink, setStoryPermalink] = useState<string | null>(null);
+  const [storyThumb, setStoryThumb] = useState<string | null>(null);
+  const [storyTimestamp, setStoryTimestamp] = useState<string | null>(null);
+  const now = useNow();
+  const isStory = triggerType === "story";
   const [postId, setPostId] = useState<string | null>(null);
   const [postUrl, setPostUrl] = useState<string | null>(null);
   const [postThumb, setPostThumb] = useState<string | null>(null);
@@ -253,9 +312,15 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         if (!c) return setNotFound(true);
         setName(c.name);
         setSelectedAccountId(c.instagramAccountId);
+        setTriggerType(c.storyTriggerEnabled ? "story" : "comment");
         setTriggerScope(
           c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific"
         );
+        setStoryScope(c.storyId ? "specific" : "any");
+        setStoryId(c.storyId ?? null);
+        setStoryPermalink(c.storyPermalink ?? null);
+        setStoryThumb(c.storyThumbUrl ?? null);
+        setStoryTimestamp(c.storyTimestamp ?? null);
         setPostId(c.postId);
         setPostUrl(c.postUrl);
         setMatchMode(c.matchAnyWord ? "any" : "specific");
@@ -324,6 +389,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   // unset so the user picks it per row.
   function prefillFromRow(row: ImportRow) {
     setName(row.name ?? "");
+    setTriggerType("comment");
     setTriggerScope("specific");
     setPostId(null);
     setPostUrl(null);
@@ -381,6 +447,20 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     setPostCaption(caption ?? "");
   }
 
+  function handleStorySelect(story: InstagramStory) {
+    setStoryId(story.id);
+    setStoryPermalink(story.permalink ?? null);
+    setStoryThumb(pickStoryThumb(story) ?? null);
+    setStoryTimestamp(story.timestamp);
+  }
+
+  function clearStory() {
+    setStoryId(null);
+    setStoryPermalink(null);
+    setStoryThumb(null);
+    setStoryTimestamp(null);
+  }
+
   function ensureLinkToken() {
     setDmMessage((cur) => (cur.includes("{link}") ? cur : `${cur.trim()} {link}`.trim()));
   }
@@ -389,12 +469,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     setError(null);
 
     if (!selectedAccountId) return setError(t("Connect an Instagram account first."));
-    if (triggerScope === "specific" && !postId)
+    if (!isStory && triggerScope === "specific" && !postId)
       return setError(t("Pick a post or reel to trigger the campaign."));
+    if (isStory && storyScope === "specific" && !storyId)
+      return setError(t("Pick a story to trigger the campaign."));
     if (matchMode === "specific" && keywords.length === 0)
       return setError(t("Add at least one keyword, or switch to any word."));
     if (!dmMessage.trim()) return setError(t("Add the DM with the link."));
-    if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
+    if (!isStory && openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
       return setError(t("Your opening DM needs a message and a button label."));
 
     setSaving(true);
@@ -402,21 +484,39 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     const payload = {
       name: name.trim() || `Campaign for @${username}`,
       instagramAccountId: selectedAccountId,
-      postId: triggerScope === "specific" ? postId : null,
-      postUrl: triggerScope === "specific" ? postUrl : null,
-      matchAnyPost: triggerScope === "any",
-      pendingNextReel: triggerScope === "next",
+      postId: !isStory && triggerScope === "specific" ? postId : null,
+      postUrl: !isStory && triggerScope === "specific" ? postUrl : null,
+      matchAnyPost: !isStory && triggerScope === "any",
+      pendingNextReel: !isStory && triggerScope === "next",
       matchAnyWord: matchMode === "any",
       keywords: matchMode === "any" ? [] : keywords,
-      dmTriggerEnabled,
+      // A story campaign answers story replies only: the plain DM trigger,
+      // the opening DM and the public comment reply do not apply to it.
+      dmTriggerEnabled: isStory ? false : dmTriggerEnabled,
+      storyTriggerEnabled: isStory,
+      ...(isStory && storyScope === "specific"
+        ? {
+            storyId,
+            storyPermalink,
+            storyThumbUrl: storyThumb,
+            storyTimestamp,
+          }
+        : {
+            storyId: null,
+            storyPermalink: null,
+            storyThumbUrl: null,
+            storyTimestamp: null,
+          }),
       dmMessage,
-      openingDmEnabled,
-      openingDmMessage: openingDmEnabled ? openingDmMessage : null,
-      openingDmButtonLabel: openingDmEnabled ? openingDmButtonLabel : null,
-      publicReplyEnabled,
-      publicReplyMessages: publicReplyEnabled
-        ? publicReplyMessages.map((m) => m.trim()).filter(Boolean)
-        : [],
+      openingDmEnabled: isStory ? false : openingDmEnabled,
+      openingDmMessage: !isStory && openingDmEnabled ? openingDmMessage : null,
+      openingDmButtonLabel:
+        !isStory && openingDmEnabled ? openingDmButtonLabel : null,
+      publicReplyEnabled: isStory ? false : publicReplyEnabled,
+      publicReplyMessages:
+        !isStory && publicReplyEnabled
+          ? publicReplyMessages.map((m) => m.trim()).filter(Boolean)
+          : [],
       trackedDestinationUrl: trackedDestinationUrl.trim() || "",
       linkButtonLabel: linkButtonLabel.trim() || "Open link",
       secondaryDestinationUrl: secondaryDestinationUrl.trim() || "",
@@ -451,7 +551,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         // the picker flags it on the next imported row — the fetch that builds
         // this map doesn't re-run while the builder stays mounted through the
         // import queue.
-        if (triggerScope === "specific" && postId) {
+        if (!isStory && triggerScope === "specific" && postId) {
           const assignedPostId = postId;
           setUsedPosts((prev) => ({ ...prev, [assignedPostId]: payload.name }));
         }
@@ -660,6 +760,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   setPostId(null);
                   setPostUrl(null);
                   setPostThumb(null);
+                  clearStory();
                 }}
                 includeAll={false}
                 label={t("Instagram account")}
@@ -668,6 +769,83 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           )}
         </div>
 
+        <Section title={t("Start this campaign from")}>
+          <Radio
+            checked={!isStory}
+            onSelect={() => setTriggerType("comment")}
+          >
+            {t("a comment on a post or reel")}
+          </Radio>
+          <Radio
+            checked={isStory}
+            onSelect={() => setTriggerType("story")}
+          >
+            {t("a reply to a story")}
+          </Radio>
+        </Section>
+
+        {isStory ? (
+        <Section title={t("When someone replies to")}>
+          <Radio
+            checked={storyScope === "any"}
+            onSelect={() => setStoryScope("any")}
+          >
+            {t("any story")}
+          </Radio>
+          <Radio
+            checked={storyScope === "specific"}
+            onSelect={() => setStoryScope("specific")}
+          >
+            {t("a specific story")}
+          </Radio>
+          {storyScope === "specific" && (
+            <div className="space-y-2">
+              {storyId && (
+                <div className="flex items-center gap-3 rounded-lg border border-accent/40 bg-accent/5 p-2">
+                  {storyThumb ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={storyThumb}
+                      alt={t("Instagram story")}
+                      referrerPolicy="no-referrer"
+                      className="h-16 w-9 shrink-0 rounded object-cover"
+                    />
+                  ) : (
+                    <div className="h-16 w-9 shrink-0 rounded bg-surface" />
+                  )}
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm text-foreground">{t("Chosen story")}</p>
+                    {storyPermalink && (
+                      <a
+                        href={storyPermalink}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block truncate text-xs text-accent hover:underline"
+                      >
+                        {t("Open on Instagram")}
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+              <StoryExpiryNote timestamp={storyId ? storyTimestamp : null} now={now} />
+              <div className="rounded-lg border border-border p-2">
+                <StoryPicker
+                  selectedStoryId={storyId}
+                  instagramAccountId={selectedAccountId}
+                  now={now}
+                  onSelect={handleStorySelect}
+                />
+              </div>
+            </div>
+          )}
+          {storyScope === "any" && (
+            <p className="text-xs text-muted">
+              {t("Replies to any of your stories count, including stories you post later.")}
+            </p>
+          )}
+        </Section>
+        ) : (
         <Section title={t("When someone comments on")}>
           <Radio
             checked={triggerScope === "specific"}
@@ -698,8 +876,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             {t("next post or reel")}
           </Radio>
         </Section>
+        )}
 
-        <Section title={t("And this comment has")}>
+        <Section title={isStory ? t("And the reply has") : t("And this comment has")}>
           <Radio
             checked={matchMode === "specific"}
             onSelect={() => setMatchMode("specific")}
@@ -723,6 +902,15 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           >
             {t("any word")}
           </Radio>
+          {isStory && matchMode === "any" && (
+            <p className="text-xs text-muted">
+              {storyScope === "any"
+                ? t("Every reply to any of your stories gets the DM below — use with care.")
+                : t("Every reply to this story gets the DM below.")}
+            </p>
+          )}
+          {!isStory && (
+          <>
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
             <span className="text-sm text-foreground">
               {t("also reply when someone DMs")}{" "}
@@ -796,9 +984,16 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </p>
             </div>
           )}
+          </>
+          )}
         </Section>
 
         <Section title={t("They will get")}>
+          {isStory ? (
+            <p className="text-xs text-muted">
+              {t("They already messaged you by replying, so no opening DM is needed: the DM below goes out right away.")}
+            </p>
+          ) : (
           <div className="rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-foreground">{t("an opening DM")}</span>
@@ -827,6 +1022,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               </div>
             )}
           </div>
+          )}
           <div className="mt-3 rounded-lg border border-border p-3">
             <div className="flex items-center justify-between">
               <span className="text-sm text-foreground">
@@ -987,13 +1183,14 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             onTabChange={setPreviewTab}
             username={username}
             avatarUrl={avatarUrl}
-            postThumb={postThumb}
+            postThumb={isStory ? storyThumb : postThumb}
             caption={postCaption}
             sampleComment={keywords[0] ?? ""}
-            dmTriggerEnabled={dmTriggerEnabled}
-            publicReplyEnabled={publicReplyEnabled}
+            dmTriggerEnabled={isStory || dmTriggerEnabled}
+            storyMode={isStory}
+            publicReplyEnabled={!isStory && publicReplyEnabled}
             publicReplyMessage={publicReplyMessages.find((m) => m.trim()) ?? ""}
-            openingDmEnabled={openingDmEnabled}
+            openingDmEnabled={!isStory && openingDmEnabled}
             openingDmMessage={openingDmMessage}
             openingDmButtonLabel={openingDmButtonLabel}
             revealMessage={dmMessage}

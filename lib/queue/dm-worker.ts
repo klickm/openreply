@@ -31,7 +31,7 @@ import {
   hasInstagramCredentials,
   type InstagramContext,
 } from "@/lib/instagram/provider";
-import { pickMessageTrigger } from "@/lib/automation/message-trigger";
+import { pickInboundTrigger } from "@/lib/automation/message-trigger";
 import { isReadFallbackDue } from "@/lib/automation/read-fallback";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import {
@@ -1178,15 +1178,21 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  * skips the opening DM (which exists to work around private-reply limits from
  * comments) and delivers the reveal directly, honouring the follow gate.
  * Each inbound message triggers at most one reply: when several campaigns
- * match, `pickMessageTrigger` chooses one, and dedup is per inbound message id.
+ * match, `pickInboundTrigger` chooses one, and dedup is per inbound message id.
+ *
+ * A reply to a story carries `storyId`, which brings story-triggered campaigns
+ * into play; a plain DM only ever reaches the DM-keyword campaigns.
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
+  const storyId = job.data.storyId ?? null;
 
   const automations = await prisma.automation.findMany({
     where: {
       ...connectionScope(job.data),
-      dmTriggerEnabled: true,
+      ...(storyId
+        ? { OR: [{ dmTriggerEnabled: true }, { storyTriggerEnabled: true }] }
+        : { dmTriggerEnabled: true }),
       isActive: true,
       instagramAccount: { instagramId: instagramAccountId },
     },
@@ -1207,7 +1213,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   // the same DM (the same keyword reused across reels, or a message that
   // happens to contain two campaigns' keywords); answering with every one of
   // them sends the person a burst of DMs, which is what Instagram flags as spam.
-  const picked = pickMessageTrigger(messageText, automations);
+  const picked = pickInboundTrigger(messageText, storyId, automations);
   if (!picked) return;
 
   const automation = picked.automation;
@@ -1253,6 +1259,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     commentText: messageText,
     commentId: dedupeId,
     matchedKeyword: matchResult.matchedKeyword,
+    storyId,
   };
 
   if (!hasInstagramCredentials(automation.instagramAccount)) {

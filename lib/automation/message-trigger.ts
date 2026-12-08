@@ -38,3 +38,40 @@ export function pickMessageTrigger<T extends MessageTriggerCandidate>(
   const catchAll = newestFirst.find((automation) => automation.matchAnyWord);
   return catchAll ? { automation: catchAll, matchedKeyword: null } : null;
 }
+
+export interface InboundTriggerCandidate extends MessageTriggerCandidate {
+  dmTriggerEnabled: boolean;
+  storyTriggerEnabled?: boolean | null;
+  storyId?: string | null;
+}
+
+/**
+ * Pick the single campaign that answers an inbound DM, story replies included.
+ *
+ * Story campaigns only ever answer replies to a story, never a plain DM. The
+ * more precise trigger wins: a campaign bound to this exact story, then one
+ * for any story, then the plain DM-keyword campaigns (a story reply is still a
+ * DM, so those keep answering it as they always have). Within a tier the usual
+ * rules apply: keyword over catch-all, newest first.
+ */
+export function pickInboundTrigger<T extends InboundTriggerCandidate>(
+  messageText: string,
+  storyId: string | null | undefined,
+  candidates: T[]
+): { automation: T; matchedKeyword: string | null } | null {
+  if (storyId) {
+    const tiers = [
+      candidates.filter((c) => c.storyTriggerEnabled && c.storyId === storyId),
+      candidates.filter((c) => c.storyTriggerEnabled && !c.storyId),
+    ];
+    for (const tier of tiers) {
+      const picked = pickMessageTrigger(messageText, tier);
+      if (picked) return picked;
+    }
+  }
+
+  return pickMessageTrigger(
+    messageText,
+    candidates.filter((c) => c.dmTriggerEnabled)
+  );
+}

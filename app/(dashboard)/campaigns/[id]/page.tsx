@@ -24,6 +24,9 @@ interface Campaign {
   keywords: string[];
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
+  storyTriggerEnabled?: boolean;
+  storyId?: string | null;
+  storyThumbUrl?: string | null;
   dmMessage: string;
   openingDmEnabled: boolean;
   openingDmMessage: string | null;
@@ -153,7 +156,12 @@ export default function CampaignDetailPage() {
   const hasLink = Boolean(campaign.trackedLinks?.[0]?.destinationUrl);
   const hasSecondLink = Boolean(campaign.trackedLinks?.[1]?.destinationUrl);
 
-  const trigger = campaign.matchAnyPost
+  const isStory = Boolean(campaign.storyTriggerEnabled);
+  const trigger = isStory
+    ? campaign.storyId
+      ? t("A specific story")
+      : t("Any story")
+    : campaign.matchAnyPost
     ? t("Any post or reel")
     : campaign.pendingNextReel
       ? t("Your next reel")
@@ -194,9 +202,26 @@ export default function CampaignDetailPage() {
           </span>
         </div>
 
-        <Summary title={t("When someone comments on")}>
+        <Summary title={isStory ? t("When someone replies to") : t("When someone comments on")}>
           <div className="flex items-center gap-3">
-            {postThumb ? (
+            {isStory ? (
+              campaign.storyThumbUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={campaign.storyThumbUrl}
+                  alt={t("Instagram story")}
+                  referrerPolicy="no-referrer"
+                  className="h-14 w-8 rounded object-cover"
+                  onError={(e) => {
+                    e.currentTarget.style.display = "none";
+                  }}
+                />
+              ) : (
+                <div className="grid h-14 w-14 place-items-center rounded bg-surface-hover text-[10px] text-muted">
+                  {t("Story")}
+                </div>
+              )
+            ) : postThumb ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={postThumb}
@@ -212,7 +237,7 @@ export default function CampaignDetailPage() {
           </div>
         </Summary>
 
-        <Summary title={t("And this comment has")}>
+        <Summary title={isStory ? t("And the reply has") : t("And this comment has")}>
           <FieldBox>{matchText}</FieldBox>
           {campaign.dmTriggerEnabled && (
             <p className="text-xs text-muted">
@@ -348,7 +373,8 @@ export default function CampaignDetailPage() {
             postThumb={postThumb}
             caption=""
             sampleComment={campaign.matchAnyWord ? t("nice!") : campaign.keywords[0] ?? "LINK"}
-            dmTriggerEnabled={campaign.dmTriggerEnabled}
+            dmTriggerEnabled={isStory || campaign.dmTriggerEnabled}
+            storyMode={isStory}
             publicReplyEnabled={campaign.publicReplyEnabled}
             publicReplyMessage={publicReplies[0] ?? ""}
             openingDmEnabled={campaign.openingDmEnabled}

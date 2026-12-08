@@ -185,6 +185,17 @@ model Automation {
   // keywords above. Independent of the post trigger — a DM has no media, so
   // postId / matchAnyPost do not apply to it.
   dmTriggerEnabled Boolean @default(false)
+  // Fire this campaign when someone replies to a story with matching text.
+  // Instagram delivers a story reply as a DM tagged with the story's id. A
+  // story campaign has no post trigger: postId / matchAnyPost / pendingNextReel
+  // stay empty, so comments never reach it. storyId null = any story; set =
+  // only replies to that story. The permalink, thumbnail and timestamp are a
+  // display snapshot for the editor (a story is only up for 24 hours).
+  storyTriggerEnabled Boolean   @default(false)
+  storyId             String?
+  storyPermalink      String?
+  storyThumbUrl       String?
+  storyTimestamp      DateTime?
   dmMessage      String
   openingDmEnabled     Boolean @default(false)
   openingDmMessage     String?
@@ -231,6 +242,8 @@ model DmLog {
   commentText   String
   commentId     String
   matchedKeyword String?
+  // Set when the trigger was a reply to a story: the story id Instagram sent.
+  storyId       String?
   status        DmStatus @default(PENDING)
   attempts      Int      @default(0)
   dmSentAt      DateTime?

@@ -378,6 +378,44 @@ describe("parseMessageEvents", () => {
     ]);
   });
 
+  it("should carry the story id when the DM is a reply to a story", () => {
+    const payload = messagingPayload([
+      {
+        sender: { id: "user_999" },
+        recipient: { id: "ig_456" },
+        message: {
+          mid: "mid_story",
+          text: "LEITE",
+          reply_to: {
+            story: { url: "https://cdn.example/story.jpg", id: "18012345678901234" },
+          },
+        },
+      },
+    ]);
+
+    expect(parseMessageEvents(payload)).toEqual([
+      {
+        instagramAccountId: "ig_456",
+        messageId: "mid_story",
+        messageText: "LEITE",
+        senderId: "user_999",
+        storyId: "18012345678901234",
+      },
+    ]);
+  });
+
+  it("should not tag a reply to an earlier message as a story reply", () => {
+    const payload = messagingPayload([
+      {
+        sender: { id: "user_999" },
+        recipient: { id: "ig_456" },
+        message: { mid: "mid_x", text: "LEITE", reply_to: { mid: "mid_prev" } },
+      },
+    ]);
+
+    expect(parseMessageEvents(payload)[0]).not.toHaveProperty("storyId");
+  });
+
   it("should ignore echoes of the account's own messages", () => {
     const payload = messagingPayload([
       {
