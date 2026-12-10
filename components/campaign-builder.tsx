@@ -30,7 +30,7 @@ import {
   type ImportRow,
 } from "@/lib/import-queue";
 
-type TriggerType = "comment" | "story";
+type TriggerType = "comment" | "story" | "live";
 type TriggerScope = "specific" | "any" | "next";
 type StoryScope = "any" | "specific";
 type MatchMode = "specific" | "any";
@@ -46,6 +46,7 @@ interface LoadedCampaign {
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
   storyTriggerEnabled?: boolean;
+  liveTriggerEnabled?: boolean;
   storyId?: string | null;
   storyPermalink?: string | null;
   storyThumbUrl?: string | null;
@@ -206,6 +207,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [storyTimestamp, setStoryTimestamp] = useState<string | null>(null);
   const now = useNow();
   const isStory = triggerType === "story";
+  const isLive = triggerType === "live";
+  // Only a post/reel comment campaign has a post, the DM keyword trigger and
+  // the public comment reply.
+  const isPost = triggerType === "comment";
   const [postId, setPostId] = useState<string | null>(null);
   const [postUrl, setPostUrl] = useState<string | null>(null);
   const [postThumb, setPostThumb] = useState<string | null>(null);
@@ -312,7 +317,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         if (!c) return setNotFound(true);
         setName(c.name);
         setSelectedAccountId(c.instagramAccountId);
-        setTriggerType(c.storyTriggerEnabled ? "story" : "comment");
+        setTriggerType(
+          c.storyTriggerEnabled ? "story" : c.liveTriggerEnabled ? "live" : "comment"
+        );
         setTriggerScope(
           c.matchAnyPost ? "any" : c.pendingNextReel ? "next" : "specific"
         );
@@ -469,7 +476,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     setError(null);
 
     if (!selectedAccountId) return setError(t("Connect an Instagram account first."));
-    if (!isStory && triggerScope === "specific" && !postId)
+    if (isPost && triggerScope === "specific" && !postId)
       return setError(t("Pick a post or reel to trigger the campaign."));
     if (isStory && storyScope === "specific" && !storyId)
       return setError(t("Pick a story to trigger the campaign."));
@@ -484,16 +491,20 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     const payload = {
       name: name.trim() || `Campaign for @${username}`,
       instagramAccountId: selectedAccountId,
-      postId: !isStory && triggerScope === "specific" ? postId : null,
-      postUrl: !isStory && triggerScope === "specific" ? postUrl : null,
-      matchAnyPost: !isStory && triggerScope === "any",
-      pendingNextReel: !isStory && triggerScope === "next",
+      postId: isPost && triggerScope === "specific" ? postId : null,
+      postUrl: isPost && triggerScope === "specific" ? postUrl : null,
+      matchAnyPost: isPost && triggerScope === "any",
+      pendingNextReel: isPost && triggerScope === "next",
       matchAnyWord: matchMode === "any",
       keywords: matchMode === "any" ? [] : keywords,
       // A story campaign answers story replies only: the plain DM trigger,
       // the opening DM and the public comment reply do not apply to it.
-      dmTriggerEnabled: isStory ? false : dmTriggerEnabled,
+      // A live campaign answers live comments only: no DM trigger and no
+      // public reply, but it keeps the opening DM (a live comment gets the
+      // same private reply as a post comment).
+      dmTriggerEnabled: isPost ? dmTriggerEnabled : false,
       storyTriggerEnabled: isStory,
+      liveTriggerEnabled: isLive,
       ...(isStory && storyScope === "specific"
         ? {
             storyId,
@@ -512,9 +523,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       openingDmMessage: !isStory && openingDmEnabled ? openingDmMessage : null,
       openingDmButtonLabel:
         !isStory && openingDmEnabled ? openingDmButtonLabel : null,
-      publicReplyEnabled: isStory ? false : publicReplyEnabled,
+      publicReplyEnabled: isPost ? publicReplyEnabled : false,
       publicReplyMessages:
-        !isStory && publicReplyEnabled
+        isPost && publicReplyEnabled
           ? publicReplyMessages.map((m) => m.trim()).filter(Boolean)
           : [],
       trackedDestinationUrl: trackedDestinationUrl.trim() || "",
@@ -551,7 +562,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         // the picker flags it on the next imported row — the fetch that builds
         // this map doesn't re-run while the builder stays mounted through the
         // import queue.
-        if (!isStory && triggerScope === "specific" && postId) {
+        if (isPost && triggerScope === "specific" && postId) {
           const assignedPostId = postId;
           setUsedPosts((prev) => ({ ...prev, [assignedPostId]: payload.name }));
         }
@@ -771,7 +782,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
 
         <Section title={t("Start this campaign from")}>
           <Radio
-            checked={!isStory}
+            checked={isPost}
             onSelect={() => setTriggerType("comment")}
           >
             {t("a comment on a post or reel")}
@@ -782,9 +793,23 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           >
             {t("a reply to a story")}
           </Radio>
+          <Radio
+            checked={isLive}
+            onSelect={() => setTriggerType("live")}
+          >
+            {t("a comment on a live")}
+          </Radio>
         </Section>
 
-        {isStory ? (
+        {isLive ? (
+        <Section title={t("When someone comments on")}>
+          <p className="text-sm text-foreground">{t("any of your lives")}</p>
+          <div className="space-y-1 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-muted">
+            <p>{t("Instagram only lets the DM go out while the live is on air. Once it ends, comments still waiting get nothing.")}</p>
+            <p>{t("The hourly DM limit applies: on a busy live, ask people to also send the word by DM, which can still be answered after the live.")}</p>
+          </div>
+        </Section>
+        ) : isStory ? (
         <Section title={t("When someone replies to")}>
           <Radio
             checked={storyScope === "any"}
@@ -902,6 +927,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           >
             {t("any word")}
           </Radio>
+          {isLive && matchMode === "any" && (
+            <p className="text-xs text-muted">
+              {t("Every comment on your lives gets the DM below — use with care.")}
+            </p>
+          )}
           {isStory && matchMode === "any" && (
             <p className="text-xs text-muted">
               {storyScope === "any"
@@ -909,7 +939,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                 : t("Every reply to this story gets the DM below.")}
             </p>
           )}
-          {!isStory && (
+          {isPost && (
           <>
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
             <span className="text-sm text-foreground">
@@ -1183,12 +1213,12 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
             onTabChange={setPreviewTab}
             username={username}
             avatarUrl={avatarUrl}
-            postThumb={isStory ? storyThumb : postThumb}
+            postThumb={isStory ? storyThumb : isLive ? null : postThumb}
             caption={postCaption}
             sampleComment={keywords[0] ?? ""}
-            dmTriggerEnabled={isStory || dmTriggerEnabled}
+            dmTriggerEnabled={isStory || (isPost && dmTriggerEnabled)}
             storyMode={isStory}
-            publicReplyEnabled={!isStory && publicReplyEnabled}
+            publicReplyEnabled={isPost && publicReplyEnabled}
             publicReplyMessage={publicReplyMessages.find((m) => m.trim()) ?? ""}
             openingDmEnabled={!isStory && openingDmEnabled}
             openingDmMessage={openingDmMessage}

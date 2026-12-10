@@ -837,21 +837,33 @@ export async function subscribeInstagramAccountToWebhooks(
   instagramAccountId: string,
   accessToken: string
 ): Promise<{ success: boolean }> {
-  const response = await fetch(
-    `${instagramGraphBase()}/${instagramAccountId}/subscribed_apps`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({
-        subscribed_fields: ["comments", "messages"],
-      }),
-    }
-  );
+  const subscribe = async (fields: string[]) =>
+    handleResponse<{ success: boolean }>(
+      await fetch(
+        `${instagramGraphBase()}/${instagramAccountId}/subscribed_apps`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ subscribed_fields: fields }),
+        }
+      )
+    );
 
-  return handleResponse(response);
+  // live_comments feeds live-triggered campaigns. An app without that field
+  // set up must still get comments and DMs, so fall back to the core fields
+  // rather than lose every webhook over the optional one.
+  try {
+    return await subscribe(["comments", "messages", "live_comments"]);
+  } catch (error) {
+    console.warn(
+      "[Meta] live_comments subscription failed; subscribing without it:",
+      error instanceof Error ? error.message : error
+    );
+    return subscribe(["comments", "messages"]);
+  }
 }
 
 export async function debugToken(inputToken: string, accessToken: string) {

@@ -22,6 +22,7 @@ interface Campaign {
   pendingNextReel: boolean;
   matchAnyPost: boolean;
   storyTriggerEnabled?: boolean;
+  liveTriggerEnabled?: boolean;
   storyId?: string | null;
   keywords: string[];
   matchAnyWord: boolean;
@@ -442,6 +443,11 @@ export default function CampaignsPage() {
                   {auto.storyTriggerEnabled && (
                     <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
                       {auto.storyId ? t("Story reply · specific story") : t("Story reply · any story")}
+                    </span>
+                  )}
+                  {auto.liveTriggerEnabled && (
+                    <span className="shrink-0 rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">
+                      {t("Live comment")}
                     </span>
                   )}
                   {auto.requireFollow && (

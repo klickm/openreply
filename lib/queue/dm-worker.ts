@@ -262,15 +262,21 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
   const automations = await prisma.automation.findMany({
     where: {
       ...connectionScope(job.data),
-      // Match campaigns bound to this specific post, plus any-post campaigns.
-      // A comment left on an ad carries the ad's own media id, while the
-      // campaign is bound to the post the ad was created from, so both ids
-      // have to be considered or the comment is dropped without a trace.
-      OR: [
-        { postId: mediaId },
-        ...(originalMediaId ? [{ postId: originalMediaId }] : []),
-        { matchAnyPost: true },
-      ],
+      // A live comment goes only to live campaigns: an any-post campaign must
+      // not fire on a live. Otherwise match campaigns bound to this specific
+      // post, plus any-post campaigns. A comment left on an ad carries the
+      // ad's own media id, while the campaign is bound to the post the ad was
+      // created from, so both ids have to be considered or the comment is
+      // dropped without a trace.
+      ...(job.data.isLive
+        ? { liveTriggerEnabled: true }
+        : {
+            OR: [
+              { postId: mediaId },
+              ...(originalMediaId ? [{ postId: originalMediaId }] : []),
+              { matchAnyPost: true },
+            ],
+          }),
       isActive: true,
       instagramAccount: {
         instagramId: instagramAccountId,

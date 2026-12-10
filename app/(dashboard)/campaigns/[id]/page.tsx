@@ -25,6 +25,7 @@ interface Campaign {
   matchAnyWord: boolean;
   dmTriggerEnabled: boolean;
   storyTriggerEnabled?: boolean;
+  liveTriggerEnabled?: boolean;
   storyId?: string | null;
   storyThumbUrl?: string | null;
   dmMessage: string;
@@ -157,7 +158,10 @@ export default function CampaignDetailPage() {
   const hasSecondLink = Boolean(campaign.trackedLinks?.[1]?.destinationUrl);
 
   const isStory = Boolean(campaign.storyTriggerEnabled);
-  const trigger = isStory
+  const isLive = !isStory && Boolean(campaign.liveTriggerEnabled);
+  const trigger = isLive
+    ? t("Any of your lives")
+    : isStory
     ? campaign.storyId
       ? t("A specific story")
       : t("Any story")
@@ -204,7 +208,11 @@ export default function CampaignDetailPage() {
 
         <Summary title={isStory ? t("When someone replies to") : t("When someone comments on")}>
           <div className="flex items-center gap-3">
-            {isStory ? (
+            {isLive ? (
+              <div className="grid h-14 w-14 place-items-center rounded bg-surface-hover text-[10px] text-muted">
+                {t("Live")}
+              </div>
+            ) : isStory ? (
               campaign.storyThumbUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img

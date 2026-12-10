@@ -60,6 +60,67 @@ describe("verifyWebhookSignature", () => {
 });
 
 describe("parseCommentEvents", () => {
+  it("should flag a comment on a live broadcast", () => {
+    const payload = {
+      object: "instagram",
+      entry: [
+        {
+          id: "page_123",
+          time: 1234567890,
+          changes: [
+            {
+              field: "live_comments",
+              value: {
+                id: "live_comment_1",
+                text: "LIVE",
+                from: { id: "user_789", username: "viewer" },
+                media: { id: "live_media_1", media_product_type: "LIVE" },
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const events = parseCommentEvents(payload);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual({
+      instagramAccountId: "page_123",
+      commentId: "live_comment_1",
+      commentText: "LIVE",
+      commenterId: "user_789",
+      commenterName: "viewer",
+      mediaId: "live_media_1",
+      originalMediaId: undefined,
+      isLive: true,
+    });
+  });
+
+  it("should not flag a post comment as live", () => {
+    const payload = {
+      object: "instagram",
+      entry: [
+        {
+          id: "page_123",
+          time: 1234567890,
+          changes: [
+            {
+              field: "comments",
+              value: {
+                id: "comment_1",
+                text: "hi",
+                from: { id: "user_789" },
+                media: { id: "media_101" },
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(parseCommentEvents(payload)[0].isLive).toBeUndefined();
+  });
+
   it("should parse a valid comment event", () => {
     const payload = {
       object: "instagram",

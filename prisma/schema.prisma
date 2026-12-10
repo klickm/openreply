@@ -196,6 +196,12 @@ model Automation {
   storyPermalink      String?
   storyThumbUrl       String?
   storyTimestamp      DateTime?
+  // Live trigger: the campaign answers comments left on the account's
+  // Instagram Live broadcasts (webhook field live_comments), on any live,
+  // since a live has no id until it starts. postId stays empty and
+  // matchAnyPost false, so post comments never reach it. Meta only allows
+  // the private reply while the broadcast is on air.
+  liveTriggerEnabled  Boolean   @default(false)
   dmMessage      String
   openingDmEnabled     Boolean @default(false)
   openingDmMessage     String?

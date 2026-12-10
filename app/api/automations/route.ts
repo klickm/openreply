@@ -48,6 +48,7 @@ const createAutomationSchema = z
     storyPermalink: z.string().url().max(2048).optional().nullable(),
     storyThumbUrl: z.string().url().max(4096).optional().nullable(),
     storyTimestamp: storyTimestampSchema.optional().nullable(),
+    liveTriggerEnabled: z.boolean().optional().default(false),
     dmMessage: z.string().min(1).max(1000),
     openingDmEnabled: z.boolean().optional().default(false),
     openingDmMessage: z.string().max(1000).optional().nullable(),
@@ -82,11 +83,12 @@ const createAutomationSchema = z
     isActive: z.boolean().optional().default(true),
     wholeWordMatch: z.boolean().optional().default(true),
   })
-  // A campaign must target a specific post, any post, the next reel, or
-  // replies to a story.
+  // A campaign must target a specific post, any post, the next reel,
+  // replies to a story, or comments on a live.
   .refine(
     (d) =>
       d.storyTriggerEnabled ||
+      d.liveTriggerEnabled ||
       d.matchAnyPost ||
       d.pendingNextReel ||
       Boolean(d.postId),
@@ -121,6 +123,7 @@ const updateAutomationSchema = z.object({
   storyPermalink: z.string().url().max(2048).optional().nullable(),
   storyThumbUrl: z.string().url().max(4096).optional().nullable(),
   storyTimestamp: storyTimestampSchema.optional().nullable(),
+  liveTriggerEnabled: z.boolean().optional(),
   dmMessage: z.string().min(1).max(1000).optional(),
   openingDmEnabled: z.boolean().optional(),
   openingDmMessage: z.string().max(1000).optional().nullable(),
@@ -383,12 +386,16 @@ export async function POST(request: NextRequest) {
   // A story campaign answers story replies only: no post trigger, no DM
   // keyword trigger, and no public comment reply (there is no comment).
   const isStory = parsed.data.storyTriggerEnabled;
-  const pendingNextReel = isStory ? false : parsed.data.pendingNextReel;
-  const matchAnyPost = isStory ? false : parsed.data.matchAnyPost;
+  // A live campaign answers comments on a live broadcast only: no post
+  // trigger, no DM keyword trigger, and no public comment reply.
+  const isLive = !isStory && parsed.data.liveTriggerEnabled;
+  const notPost = isStory || isLive;
+  const pendingNextReel = notPost ? false : parsed.data.pendingNextReel;
+  const matchAnyPost = notPost ? false : parsed.data.matchAnyPost;
   const storyId = isStory ? parsed.data.storyId ?? null : null;
-  const publicReplyEnabled = isStory ? false : parsed.data.publicReplyEnabled;
+  const publicReplyEnabled = notPost ? false : parsed.data.publicReplyEnabled;
   // A post is only stored for the "specific post" trigger.
-  const isSpecificPost = !isStory && !pendingNextReel && !matchAnyPost;
+  const isSpecificPost = !notPost && !pendingNextReel && !matchAnyPost;
   const publicReplyList = (
     parsed.data.publicReplyMessages.length > 0
       ? parsed.data.publicReplyMessages
@@ -410,8 +417,9 @@ export async function POST(request: NextRequest) {
       matchAnyPost,
       keywords: matchAnyWord ? [] : parsed.data.keywords,
       matchAnyWord,
-      dmTriggerEnabled: isStory ? false : parsed.data.dmTriggerEnabled,
+      dmTriggerEnabled: notPost ? false : parsed.data.dmTriggerEnabled,
       storyTriggerEnabled: isStory,
+      liveTriggerEnabled: isLive,
       storyId,
       storyPermalink: storyId ? parsed.data.storyPermalink ?? null : null,
       storyThumbUrl: storyId ? parsed.data.storyThumbUrl ?? null : null,
@@ -555,6 +563,18 @@ export async function PATCH(request: NextRequest) {
     automationData.pendingNextReel = false;
     automationData.dmTriggerEnabled = false;
     automationData.publicReplyEnabled = false;
+    automationData.liveTriggerEnabled = false;
+  }
+  // A live campaign answers live comments only (see POST); it cannot also be
+  // a story campaign.
+  if (automationData.liveTriggerEnabled === true) {
+    automationData.postId = null;
+    automationData.postUrl = null;
+    automationData.matchAnyPost = false;
+    automationData.pendingNextReel = false;
+    automationData.dmTriggerEnabled = false;
+    automationData.publicReplyEnabled = false;
+    automationData.storyTriggerEnabled = false;
   }
   // Leaving the story trigger, or switching to any story, drops the story.
   if (

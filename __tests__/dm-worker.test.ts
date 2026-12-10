@@ -336,6 +336,36 @@ describe("DM Worker — comments left on an ad", () => {
   });
 });
 
+describe("DM Worker — comments on a live", () => {
+  it("only looks at live campaigns for a live comment", async () => {
+    const processor = getProcessor();
+    mockPrisma.automation.findMany.mockResolvedValue([
+      { ...mockAutomation, postId: null, liveTriggerEnabled: true },
+    ]);
+
+    await processor(
+      createMockJob({ ...mockJobData, mediaId: "live_media_1", isLive: true })
+    );
+
+    const where = mockPrisma.automation.findMany.mock.calls[0][0].where;
+    expect(where.liveTriggerEnabled).toBe(true);
+    // An any-post campaign must not fire on a live.
+    expect(where.OR).toBeUndefined();
+    expect(mockSendPrivateReply).toHaveBeenCalled();
+  });
+
+  it("keeps live campaigns out of post comments", async () => {
+    const processor = getProcessor();
+    await processor(createMockJob());
+
+    const where = mockPrisma.automation.findMany.mock.calls[0][0].where;
+    expect(where.liveTriggerEnabled).toBeUndefined();
+    expect(where.OR).toEqual(
+      expect.arrayContaining([{ postId: "media_101" }, { matchAnyPost: true }])
+    );
+  });
+});
+
 describe("DM Worker — Full Pipeline", () => {
   it("should send a private reply for a matching comment", async () => {
     const processor = getProcessor();

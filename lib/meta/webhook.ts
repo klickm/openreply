@@ -45,6 +45,8 @@ export interface WebhookCommentEvent {
    * matching has to consider it as well as mediaId.
    */
   originalMediaId?: string;
+  /** Set when the comment was left on a live broadcast (field live_comments). */
+  isLive?: boolean;
 }
 
 interface WebhookEntry {
@@ -125,7 +127,10 @@ export function parseCommentEvents(payload: WebhookPayload): WebhookCommentEvent
 
   for (const entry of payload.entry ?? []) {
     for (const change of entry.changes ?? []) {
-      if (change.field !== "comments") continue;
+      // A comment on a live broadcast arrives under its own field with the
+      // same shape as a post comment; only live-triggered campaigns take it.
+      const isLive = change.field === "live_comments";
+      if (change.field !== "comments" && !isLive) continue;
 
       const value = change.value;
       const commentId = value?.id ?? value?.comment_id;
@@ -158,6 +163,7 @@ export function parseCommentEvents(payload: WebhookPayload): WebhookCommentEvent
         commenterName: value.from?.username,
         mediaId,
         originalMediaId,
+        ...(isLive ? { isLive: true } : {}),
       });
     }
   }
